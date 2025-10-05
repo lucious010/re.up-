@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>RE Protocol: Space Impact</title>
+<style>
+  :root{
+    --bg:#000;
+    --neon:#66ccff;
+    --accent:#0066ff;
+  }
+  html,body{
+    height:100%;margin:0;background:var(--bg);color:var(--neon);
+    font-family:monospace;overflow:hidden;
+  }
+  #game{
+    display:block;
+    width:100vw;
+    height:100vh;
+    background:
+      radial-gradient(circle at 50% 30%, rgba(0,60,120,0.06), transparent 8%),
+      linear-gradient(180deg, rgba(0,80,160,0.02), transparent 60%),
+      #000;
+  }
+  .overlay{
+    position:fixed;left:12px;top:12px;color:var(--neon);z-index:10;
+    text-shadow:0 0 6px rgba(0,160,255,0.12);font-size:14px;
+    display:flex;gap:12px;align-items:center
+  }
+  .center-msg{
+    position:fixed;left:50%;top:14%;transform:translateX(-50%);
+    font-size:24px;color:var(--neon);opacity:0.9;
+    text-shadow:0 0 12px rgba(0,180,255,0.06);z-index:10
+  }
+  .hint{font-size:12px;color:rgba(102,204,255,0.6)}
+  #restartBtn{
+    background:transparent;border:1px solid rgba(102,204,255,0.25);
+    color:var(--neon);padding:6px 10px;border-radius:6px;cursor:pointer;
+    font-family:monospace;
+  }
+  #restartBtn:hover{background:rgba(102,204,255,0.05)}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div class="overlay" id="hud">
+  <div>Score: <span id="score">0</span> &nbsp; Lives: <span id="lives">3</span></div>
+  <div class="hint">Controls: ↑ ↓ to move · Space to shoot · R to restart</div>
+  <button id="restartBtn">Restart</button>
+</div>
+<div class="center-msg" id="message">RE Protocol: Space Impact</div>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+let W,H;
+function resize(){W=canvas.width=innerWidth;H=canvas.height=innerHeight;}
+window.addEventListener("resize",resize);resize();
+
+let score=0,lives=3,gameOver=false,paused=false,bossSpawned=false;
+const hudScore=document.getElementById("score");
+const hudLives=document.getElementById("lives");
+const messageEl=document.getElementById("message");
+
+function difficultyMultiplier(){return 1+Math.floor(score/100)*0.12;}
+
+const player={x:80,y:canvas.height/2,w:34,h:18,vx:0,vy:0,speed:4,cooldown:0,canShootRate:200};
+const keys={up:false,down:false,shoot:false};
+addEventListener("keydown",e=>{
+  if(e.code==="ArrowUp")keys.up=true;
+  if(e.code==="ArrowDown")keys.down=true;
+  if(e.code==="Space")keys.shoot=true;
+});
+addEventListener("keyup",e=>{
+  if(e.code==="ArrowUp")keys.up=false;
+  if(e.code==="ArrowDown")keys.down=false;
+  if(e.code==="Space")keys.shoot=false;
+});
+canvas.addEventListener("mousedown",()=>keys.shoot=true);
+window.addEventListener("mouseup",()=>keys.shoot=false);
+
+const bullets=[],enemies=[],enemyBullets=[];
+let lastEnemySpawn=0,enemySpawnInterval=1100;
+const baseEnemySpeed=2.0;
+let boss=null;
+
+function rand(a,b){return a+Math.random()*(b-a);}
+function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
+function dist(x1,y1,x2,y2){const dx=x1-x2,dy=y1-y2;return Math.sqrt(dx*dx+dy*dy);}
+
+function drawPlayerJet(x,y,w,h){
+  ctx.save();ctx.translate(x,y);
+  ctx.fillStyle="#66ccff";
+  ctx.beginPath();ctx.moveTo(-w/2,-h/2);ctx.lineTo(w/4,0);ctx.lineTo(-w/2,h/2);ctx.closePath();ctx.fill();
+  ctx.fillStyle="#004466";ctx.fillRect(-w/4,-h/4,w/6,h/2);
+  ctx.restore();
+}
+function drawEnemyJet(x,y,w,h){
+  ctx.save();ctx.translate(x,y);
+  ctx.fillStyle="#ff6b6b";
+  ctx.beginPath();ctx.moveTo(w/2,-h/2);ctx.lineTo(-w/4,0);ctx.lineTo(w/2,h/2);ctx.closePath();ctx.fill();
+  ctx.restore();
+}
+function spawnEnemy(){
+  const y=rand(40,canvas.height-40);
+  const h=rand(14,24),w=h*1.8;
+  const speed=baseEnemySpeed*difficultyMultiplier()*rand(0.9,1.4);
+  enemies.push({x:canvas.width+40,y,w,h,vx:-speed,hp:1});
+}
+function enemyShoot(ex,ey,vx=-4){enemyBullets.push({x:ex,y:ey,vx,vy:0,r:4});}
+function playerShoot(){
+  const now=performance.now();
+  if(player.cooldown>now)return;
+  player.cooldown=now+player.canShootRate;
+  bullets.push({x:player.x+player.w/2+4,y:player.y,vx:9,vy:0,r:4});
+}
+function spawnBoss(){
+  boss={x:canvas.width+220,y:canvas.height/2,w:190,h:90,vx:-1.4*difficultyMultiplier(),vy:0,hp:36,lastShot:0,shootInterval:700};
+  bossSpawned=true;showMessage("VILLAIN: ENGAGED",2200);
+}
+function bossFireSpread(){
+  if(!boss)return;
+  const now=performance.now();
+  if(now-boss.lastShot<boss.shootInterval)return;
+  boss.lastShot=now;
+  for(let i=0;i<6;i++){
+    const angle=-0.45+(i/5)*0.9;
+    const speed=3+difficultyMultiplier();
+    enemyBullets.push({x:boss.x-boss.w/2+8,y:boss.y-boss.h/2+boss.h*Math.random(),vx:Math.cos(angle)*-speed,vy:Math.sin(angle)*speed,r:5});
+  }
+}
+
+let msgTimer=0;
+function showMessage(text,ms=1500){
+  messageEl.textContent=text;
+  messageEl.style.opacity="1";
+  msgTimer=performance.now()+ms;
+}
+
+let lastFrame=performance.now();
+function loop(now){
+  const dt=Math.min(40,now-lastFrame)/(1000/60);
+  lastFrame=now;
+  if(!gameOver&&!paused)update(dt,now);
+  draw(now);
+  requestAnimationFrame(loop);
+}
+
+function update(dt,now){
+  const spawnBase=1100;
+  const spawnScale=Math.max(0.45,1-Math.floor(score/100)*0.08);
+  enemySpawnInterval=spawnBase*spawnScale;
+
+  if(keys.up)player.y-=player.speed*1.6;
+  if(keys.down)player.y+=player.speed*1.6;
+  player.y=clamp(player.y,24,canvas.height-24);
+  if(keys.shoot)playerShoot();
+
+  for(let b of bullets){b.x+=b.vx;b.y+=b.vy;}
+  for(let i=bullets.length-1;i>=0;i--)if(bullets[i].x>canvas.width+40)bullets.splice(i,1);
+  for(let e of enemies){e.x+=e.vx;if(Math.random()<0.003*difficultyMultiplier())enemyShoot(e.x-e.w/2,e.y,-4-difficultyMultiplier());}
+  for(let i=enemies.length-1;i>=0;i--)if(enemies[i].x<-60)enemies.splice(i,1);
+  for(let b of enemyBullets){b.x+=b.vx;b.y+=b.vy;}
+  for(let i=enemyBullets.length-1;i>=0;i--){const b=enemyBullets[i];if(b.x<-40||b.x>canvas.width+40||b.y<-40||b.y>canvas.height+40)enemyBullets.splice(i,1);}
+  if(now-lastEnemySpawn>enemySpawnInterval){spawnEnemy();lastEnemySpawn=now;}
+
+  for(let i=enemies.length-1;i>=0;i--){const e=enemies[i];for(let j=bullets.length-1;j>=0;j--){const b=bullets[j];if(dist(b.x,b.y,e.x,e.y)<b.r+Math.max(e.w,e.h)/2){bullets.splice(j,1);e.hp--;if(e.hp<=0){enemies.splice(i,1);score+=25;showMessage("+25",500);}break;}}}
+  for(let i=enemyBullets.length-1;i>=0;i--){const b=enemyBullets[i];if(dist(b.x,b.y,player.x,player.y)<b.r+player.w/2){enemyBullets.splice(i,1);hitPlayer();}}
+  for(let i=enemies.length-1;i>=0;i--){const e=enemies[i];if(dist(e.x,e.y,player.x,player.y)<Math.max(e.w,e.h)/2+player.w/2){enemies.splice(i,1);hitPlayer();}}
+
+  if(!bossSpawned&&score>=500)spawnBoss();
+  if(boss){
+    if(boss.x>canvas.width-180)boss.x+=boss.vx;else boss.y+=Math.sin(now/700)*0.9;
+    bossFireSpread();
+    for(let j=bullets.length-1;j>=0;j--){const b=bullets[j];if(b.x>boss.x-boss.w/2&&b.x<boss.x+boss.w/2&&b.y>boss.y-boss.h/2&&b.y<boss.y+boss.h/2){bullets.splice(j,1);boss.hp--;score+=5;if(boss.hp<=0){showMessage("VILLAIN DOWN — VICTORY",2200);boss=null;}}}
+  }
+  hudScore.textContent=score;hudLives.textContent=lives;
+  if(msgTimer&&now>msgTimer){messageEl.style.opacity="0";msgTimer=0;}
+}
+function hitPlayer(){
+  lives--;showMessage("HIT!",900);
+  player.x=80;player.y=canvas.height/2;bullets.length=0;enemyBullets.length=0;enemies.length=0;
+  if(lives<=0){gameOver=true;showMessage("GAME OVER — Press Restart",999999);}
+}
+
+// ✅ Fixed Restart Function (works every time)
+function restartGame() {
+  score = 0;
+  lives = 3;
+  gameOver = false;
+  paused = false;
+  boss = null;
+  bossSpawned = false;
+  msgTimer = 0;
+
+  bullets.length = 0;
+  enemyBullets.length = 0;
+  enemies.length = 0;
+
+  player.x = 80;
+  player.y = canvas.height / 2;
+  player.vx = 0;
+  player.vy = 0;
+  player.cooldown = 0;
+
+  hudScore.textContent = score;
+  hudLives.textContent = lives;
+
+  messageEl.style.color = "#0066ff";
+  showMessage("RESETTING...", 800);
+
+  lastEnemySpawn = performance.now();
+
+  setTimeout(() => { messageEl.style.color = "#66ccff"; showMessage("RE Protocol: Space Impact", 1500); }, 1000);
+}
+
+function draw(now){
+  const W=canvas.width,H=canvas.height;
+  ctx.fillStyle="#000";ctx.fillRect(0,0,W,H);
+  ctx.globalAlpha=0.04;ctx.fillStyle="#66ccff";
+  for(let y=0;y<H;y+=24){ctx.fillRect(0,y,W,1);}ctx.globalAlpha=1;
+
+  const pulse=(Math.sin(now/1000)+1)/2; 
+  ctx.save();
+  ctx.font=Math.round(H*0.18)+'px monospace';
+  ctx.textAlign='center';
+  ctx.fillStyle=`rgba(0,102,255,${0.05+0.05*pulse})`;
+  ctx.fillText('RE →',W/2,H*0.56);
+  ctx.restore();
+
+  drawPlayerJet(player.x,player.y,player.w,player.h);
+  ctx.fillStyle="#cfeeff";
+  for(let b of bullets){ctx.beginPath();ctx.arc(b.x,b.y,b.r,0,Math.PI*2);ctx.fill();}
+  for(let e of enemies)drawEnemyJet(e.x,e.y,e.w,e.h);
+  ctx.fillStyle="#ff9a9a";
+  for(let b of enemyBullets){ctx.beginPath();ctx.arc(b.x,b.y,b.r,0,Math.PI*2);ctx.fill();}
+  if(boss){ctx.fillStyle="#0033ff";ctx.fillRect(boss.x-boss.w/2,boss.y-boss.h/2,boss.w,boss.h);}
+  if(gameOver){
+    ctx.fillStyle='rgba(0,0,0,0.6)';ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='#66ccff';ctx.font='32px monospace';ctx.textAlign='center';
+    ctx.fillText('GAME OVER',W/2,H/2-12);
+    ctx.font='18px monospace';ctx.fillText('Press Restart to play again',W/2,H/2+22);
+  }
+}
+
+requestAnimationFrame(loop);
+addEventListener("keypress",e=>{if(e.key==="r")restartGame();});
+document.getElementById("restartBtn").addEventListener("click",restartGame);
+</script>
+</body>
+</html>
